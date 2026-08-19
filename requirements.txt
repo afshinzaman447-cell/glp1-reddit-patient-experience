@@ -1,0 +1,7 @@
+pandas
+tqdm
+zstandard
+openai
+matplotlib
+seaborn
+plotly
