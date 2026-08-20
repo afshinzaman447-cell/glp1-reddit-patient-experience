@@ -30,11 +30,13 @@ export OPENAI_API_KEY="your-openai-api-key"
 ### Step 2: Run the Patient Record Builder
 ```bash
 python Scrapper.2.py --output-dir glp1_patient_build --require-obesity-signal
+
 ```
 
 ### Step 3: Run the GPT Analysis Pipeline
 ```bash
 python analyser.py --input-file glp1_patient_build/glp1_reddit_patients.csv --output-dir glp1_side_effect_switching_analysis
+##This will generate a final JSON/CSV file containing the structured extraction outputs in the glp1_side_effect_switching_analysis directory
 ```
 
 ## Ethical Notice
