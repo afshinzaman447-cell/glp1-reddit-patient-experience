@@ -1,13 +1,13 @@
 """
 GLP-1 Reddit Patient Record Builder
 
-
 Reads Arctic Shift Reddit post/comment JSONL files and creates:
 1. Contribution-level data: one row per post or comment, attributed only to
    the person who wrote it.
 2. Patient-level records: pseudonymised, heuristic self-reported.
 3. A random manual-validation subset.
-4. A Markdown build summary.
+4. A Markdown build summary, including a Cohort Flow section with the counts
+   for every box of the dissertation flowchart.
 
 Important:
 - Reddit users are not verified patients.
@@ -18,9 +18,7 @@ Important:
 
 Example:
     export GLP1_HASH_SALT="replace-with-a-long-random-secret"
-    python Scrapper.2.py --output-dir glp1_patient_build --require-obesity-signal
-
-
+    python scraper_3.py --output-dir glp1_patient_build --require-obesity-signal
 """
 
 from __future__ import annotations
@@ -88,6 +86,32 @@ CONFIG: dict[str, Any] = {
     "random_seed": 42,
     "require_obesity_signal": False,
     "hash_salt": "",
+    # Downstream flowchart values (Boxes 5-7). These come from the analyser
+    # outputs (summary_report.md) and are stored here only so the flowchart
+    # counts live in one editable place. Update them after any analyser re-run.
+    "flow_downstream": {
+        "level_a_b_runs_final_schema": 2400,
+        "patients_any_switch": 119,
+        "patients_side_effect_switch_level_b": 39,
+        "patients_level_c_verified": 26,
+        "deep_dive_runs": 27,
+        "validation_per_task": 60,
+        "validation_outputs_reviewed": 120,
+    },
+}
+
+
+# ---------------------------------------------------------------------------
+# COHORT FLOW COUNTERS (Boxes 1-4 of the flowchart, computed live)
+# ---------------------------------------------------------------------------
+
+FLOW_COUNTS = {
+    "raw_posts": 0,
+    "raw_comments": 0,
+    "clean_posts": 0,
+    "clean_comments": 0,
+    "preprocessed": 0,
+    "eligible": 0,
 }
 
 
@@ -117,7 +141,6 @@ DOSE_RE = re.compile(
     flags=re.IGNORECASE,
 )
 
-# v3: extended with prescription, plateau and de-escalation language.
 START_STOP_SWITCH_RE = re.compile(
     r"\b("
     r"started|start|restarted|restart|stopped|stop|quit|switched|switching|"
@@ -129,7 +152,6 @@ START_STOP_SWITCH_RE = re.compile(
     flags=re.IGNORECASE,
 )
 
-# v3: extended with healthcare-interaction signals.
 EXPERIENCE_TERMS = [
     "my dose",
     "my injection",
@@ -212,7 +234,6 @@ DIABETES_TERMS = [
     "blood glucose",
 ]
 
-# v3: health-economics / accessibility signals (IRA and pricing aims).
 PRICING_ACCESS_TERMS = [
     "cost",
     "price",
@@ -240,7 +261,6 @@ PRICING_ACCESS_TERMS = [
     "list price",
 ]
 
-# v3: supply-chain signals (drivers of interruption and switching).
 SHORTAGE_TERMS = [
     "shortage",
     "out of stock",
@@ -255,7 +275,6 @@ SHORTAGE_TERMS = [
     "on hold",
 ]
 
-# v3: quality-of-life / activities-of-daily-living signals.
 QOL_ADL_TERMS = [
     "energy levels",
     "energy",
@@ -278,7 +297,6 @@ QOL_ADL_TERMS = [
     "travel",
 ]
 
-# v3: rare/severe safety signals (slide: GI, psychiatric, rare events).
 SEVERE_SAFETY_TERMS = [
     "gastroparesis",
     "stomach paralysis",
@@ -735,6 +753,10 @@ def load_contributions(cfg: dict[str, Any]) -> pd.DataFrame:
     rows: list[dict[str, Any]] = []
     min_chars = int(cfg["min_contribution_chars"])
 
+    # Reset flow counters so repeated calls never double-count.
+    for key in FLOW_COUNTS:
+        FLOW_COUNTS[key] = 0
+
     for source in cfg["arctic_shift_files"]:
         subreddit = source["subreddit"]
         source_drug = source["source_drug"]
@@ -751,9 +773,11 @@ def load_contributions(cfg: dict[str, Any]) -> pd.DataFrame:
                 iter_jsonl(Path(posts_path).expanduser()),
                 desc=f"r/{subreddit} posts",
             ):
+                FLOW_COUNTS["raw_posts"] += 1
                 row = extract_post_contribution(raw, subreddit, source_drug)
                 if not row:
                     continue
+                FLOW_COUNTS["clean_posts"] += 1
                 post_lookup[row["post_id"]] = row["title_clean"]
                 rows.append(row)
         else:
@@ -766,11 +790,13 @@ def load_contributions(cfg: dict[str, Any]) -> pd.DataFrame:
                 iter_jsonl(Path(comments_path).expanduser()),
                 desc=f"r/{subreddit} comments",
             ):
+                FLOW_COUNTS["raw_comments"] += 1
                 row = extract_comment_contribution(
                     raw, subreddit, source_drug, post_lookup
                 )
                 if not row:
                     continue
+                FLOW_COUNTS["clean_comments"] += 1
                 rows.append(row)
         else:
             log.warning("r/%s: comments file not found — skipping", subreddit)
@@ -798,6 +824,8 @@ def load_contributions(cfg: dict[str, Any]) -> pd.DataFrame:
         if len(row["text_clean"]) < min_chars:
             continue
 
+        FLOW_COUNTS["preprocessed"] += 1
+
         row["author_hash"] = stable_author_hash(row["author"], cfg)
 
         row["self_report_confidence"] = self_report_confidence(
@@ -807,6 +835,9 @@ def load_contributions(cfg: dict[str, Any]) -> pd.DataFrame:
         row["likely_self_reported_user"] = is_eligible_self_report(
             row["self_report_confidence"]
         )
+
+        if row["likely_self_reported_user"]:
+            FLOW_COUNTS["eligible"] += 1
 
         row["indication_label"] = classify_indication(row["text_clean"])
 
@@ -1081,7 +1112,7 @@ def write_summary(
     out_dir: Path,
     cfg: dict[str, Any],
 ) -> None:
-    """Write a concise Markdown build report."""
+    """Write a concise Markdown build report, including cohort flow counts."""
     lines = [
         "# GLP-1 Reddit Patient Build Summary",
         "",
@@ -1154,6 +1185,54 @@ def write_summary(
         lines.append(patient_counts.to_markdown(index=False))
     else:
         lines.append("No patient records built.")
+
+    # ----- Cohort Flow (flowchart counts) -----
+    eligible_df = df_contributions[
+        df_contributions["likely_self_reported_user"]
+    ]
+    eligible_authors = (
+        eligible_df.groupby("source_drug")["author_hash"].nunique()
+    )
+    fd = cfg.get("flow_downstream", {})
+
+    lines.extend(["", "## Cohort Flow (flowchart counts)"])
+    lines.append(
+        f"Box 1 - Raw posts + comments read: "
+        f"{FLOW_COUNTS['raw_posts'] + FLOW_COUNTS['raw_comments']} "
+        f"({FLOW_COUNTS['raw_posts']} posts, {FLOW_COUNTS['raw_comments']} comments)"
+    )
+    lines.append(
+        f"Box 2 - After bot, deleted, and empty exclusion: "
+        f"{FLOW_COUNTS['clean_posts'] + FLOW_COUNTS['clean_comments']}"
+    )
+    lines.append(
+        f"Box 2 - After date and length filters: {FLOW_COUNTS['preprocessed']}"
+    )
+    lines.append(
+        f"Box 3 - High/medium confidence contributions: {FLOW_COUNTS['eligible']}"
+    )
+    lines.append(f"Eligible authors per drug: {eligible_authors.to_dict()}")
+    lines.append(f"Box 4 - Final analytic cohort: {len(df_patients)}")
+    lines.append(
+        f"Box 5 - Level A/B runs (final schema): "
+        f"{fd.get('level_a_b_runs_final_schema', '')} | "
+        f"patients with any completed switch: {fd.get('patients_any_switch', '')}"
+    )
+    lines.append(
+        f"Box 6 - Level B side-effect switchers: "
+        f"{fd.get('patients_side_effect_switch_level_b', '')} | "
+        f"Level C verified: {fd.get('patients_level_c_verified', '')} "
+        f"(deep-dive runs: {fd.get('deep_dive_runs', '')})"
+    )
+    lines.append(
+        f"Box 7 - Validation: {fd.get('validation_per_task', '')} records per task "
+        f"({fd.get('validation_outputs_reviewed', '')} outputs reviewed)"
+    )
+    lines.append(
+        "Boxes 1-4 are computed live by the builder; Boxes 5-7 are taken from "
+        "the analyser summary (summary_report.md) and must be updated there "
+        "after any analyser re-run."
+    )
 
     summary_path = out_dir / cfg["build_summary_output"]
     summary_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -1262,6 +1341,16 @@ def main() -> None:
     ):
         log.info("  %-15s %s", source_drug, count)
 
+    log.info("-" * 60)
+    log.info("Cohort flow (flowchart):")
+    log.info(
+        "  Raw: %s | Cleaned: %s | After filters: %s | Eligible: %s | Cohort: %s",
+        FLOW_COUNTS["raw_posts"] + FLOW_COUNTS["raw_comments"],
+        FLOW_COUNTS["clean_posts"] + FLOW_COUNTS["clean_comments"],
+        FLOW_COUNTS["preprocessed"],
+        FLOW_COUNTS["eligible"],
+        len(df_patients),
+    )
     log.info("-" * 60)
     log.info("Patient records -> %s", patients_path)
     log.info("Validation subset -> %s", validation_path)
