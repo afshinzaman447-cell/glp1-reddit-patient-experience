@@ -3,7 +3,7 @@ GLP-1 Reddit Analysis v4: Side Effects, Drug Switching, and Causal (Level C) Ver
 
 Three GPT extraction tasks per eligible patient:
 1. evidence_focused:
-   - Side-effect extraction for RQ4, RQ5, and RQ6
+   - Side-effect extraction for RQ1, RQ2, and RQ3
 2. switching_focused:
    - Completed GLP-1 medication switching and reasons only
      (supports multiple sequential switches per patient)
@@ -31,12 +31,12 @@ Outputs:
         causal_effect_frequency_by_drug.csv
         manual_validation_subset.csv
         deep_dive_validation_subset.csv
-        rq5_excluded_nonpsychiatric_effects.csv
+        rq2_excluded_nonpsychiatric_effects.csv
         summary_report.md
         charts/
-            rq4_gi_safety_top3_by_drug.png
-            rq5_psychiatric_safety_top3_by_drug.png
-            rq6_rare_other_safety_top3_by_drug.png
+            rq1_gi_safety_top3_by_drug.png
+            rq2_psychiatric_safety_top3_by_drug.png
+            rq3_rare_other_safety_top3_by_drug.png
             causal_switching_motivating_effects_by_drug.png
             switching_sankey.html
 
@@ -98,7 +98,7 @@ CONFIG: dict[str, Any] = {
     "causal_frequency_output": "causal_effect_frequency_by_drug.csv",
     "validation_output": "manual_validation_subset.csv",
     "deep_dive_validation_output": "deep_dive_validation_subset.csv",
-    "rq5_exclusions_output": "rq5_excluded_nonpsychiatric_effects.csv",
+    "rq2_exclusions_output": "rq2_excluded_nonpsychiatric_effects.csv",
     "summary_output": "summary_report.md",
     "charts_dir": "charts",
 }
@@ -161,9 +161,6 @@ NOT_MENTIONED = {
     "nan",
 }
 
-# v4: efficacy outcomes, not adverse events. Bare terms are dropped from
-# all side-effect lists; modified terms (excessive/rapid/unintended weight
-# loss) are produced by the synonym map and survive normalisation.
 EFFICACY_NOT_ADVERSE = {
     "weight loss",
     "weight gain",
@@ -240,7 +237,6 @@ EFFECT_NORMALISATION = {
     "blurry vision": "vision changes",
     "blurred vision": "vision changes",
 
-    # v4: problematic variants of therapeutic effects remain extractable.
     "lost too much weight": "excessive weight loss",
     "losing too much weight": "excessive weight loss",
     "weight loss too fast": "rapid weight loss",
@@ -327,7 +323,6 @@ SIDE_EFFECT_KEYWORDS = [
     "adverse",
 ]
 
-# Anchors for the switching-focused window.
 SWITCH_KEYWORDS = [
     "switched",
     "switching",
@@ -349,23 +344,23 @@ SWITCH_KEYWORDS = [
 # ---------------------------------------------------------------------
 
 RQ_DEFINITIONS = {
-    "rq4_gi_safety": {
-        "label": "RQ4: Gastrointestinal Safety",
+    "rq1_gi_safety": {
+        "label": "RQ1: Gastrointestinal Safety",
         "input_column": "gi_side_effects",
         "title": "Top 3 Patient-Reported GI Side Effects by Drug",
-        "filename": "rq4_gi_safety_top3_by_drug.png",
+        "filename": "rq1_gi_safety_top3_by_drug.png",
     },
-    "rq5_psychiatric_safety": {
-        "label": "RQ5: Psychiatric and Sleep Safety",
+    "rq2_psychiatric_safety": {
+        "label": "RQ2: Psychiatric and Sleep Safety",
         "input_column": "psychiatric_side_effects",
         "title": "Top 3 Patient-Reported Psychiatric and Sleep Effects by Drug",
-        "filename": "rq5_psychiatric_safety_top3_by_drug.png",
+        "filename": "rq2_psychiatric_safety_top3_by_drug.png",
     },
-    "rq6_rare_other_safety": {
-        "label": "RQ6: Rare or Other Safety Signals",
+    "rq3_rare_other_safety": {
+        "label": "RQ3: Rare or Other Safety Signals",
         "input_column": "rare_or_other_side_effects",
         "title": "Top 3 Patient-Reported Rare or Other Safety Signals by Drug",
-        "filename": "rq6_rare_other_safety_top3_by_drug.png",
+        "filename": "rq3_rare_other_safety_top3_by_drug.png",
     },
 }
 
@@ -757,12 +752,6 @@ def normalise_drug(value: Any) -> str:
 
 
 def normalise_effect(value: Any) -> str:
-    """Normalise an effect term; return "" for noise or efficacy outcomes.
-
-    v4: the synonym map is applied BEFORE the exclusion sets so that
-    modified therapeutic terms (e.g. "excessive weight loss") survive
-    while bare efficacy terms (e.g. "weight loss") are dropped.
-    """
     text = str(value or "").strip().lower()
     text = text.replace("_", " ")
     text = re.sub(r"\s+", " ", text)
@@ -859,7 +848,6 @@ def get_usage(response: Any) -> tuple[int, int, int]:
 
 
 def parse_switches_json(value: Any) -> list[dict[str, Any]]:
-    """Safely parse a switches JSON column back into a list of dicts."""
     if isinstance(value, list):
         return value
 
@@ -1113,9 +1101,6 @@ def extract_patient(
                         entry.get("switch_to", "none")
                     )
 
-                    # Only keep switches where both sides are tracked
-                    # drugs and they differ. Out-of-scope entries
-                    # (e.g. semaglutide products) are dropped here.
                     if (
                         switch_from in DRUG_ORDER
                         and switch_to in DRUG_ORDER
@@ -1374,11 +1359,6 @@ def load_existing_results(
     results_path: Path,
     cfg: dict[str, Any],
 ) -> dict[tuple[str, str, str], dict[str, Any]]:
-    """Load prior rows keyed by (model, patient_id, prompt_variant).
-
-    Rows from other models are kept in the map so save_result_map never
-    deletes them. Stale-schema rows are kept on disk but never reused.
-    """
     if not results_path.exists():
         return {}
 
@@ -1520,7 +1500,6 @@ def run_gpt_analysis(
 def explode_side_effect_switches(
     df_results: pd.DataFrame,
 ) -> pd.DataFrame:
-    """One row per (patient, switch) where reason == side_effects."""
     successful = df_results[
         (df_results["status"].astype(str) == "ok")
         & (
@@ -1567,7 +1546,6 @@ def run_deep_dive_analysis(
     out_dir: Path,
     cfg: dict[str, Any],
 ) -> pd.DataFrame:
-    """Stage 3: verify causal side-effect -> switch links (conditional)."""
     results_path = out_dir / cfg["deep_dive_output"]
 
     result_map = load_existing_results(results_path, cfg)
@@ -1724,7 +1702,7 @@ def build_rq_mentions(
 
         for effect in effects:
             if (
-                rq_key == "rq5_psychiatric_safety"
+                rq_key == "rq2_psychiatric_safety"
                 and effect not in PSYCHIATRIC_SLEEP_EFFECTS
             ):
                 exclusions.append(
@@ -1796,7 +1774,7 @@ def build_rq_frequency(
 
 
 # ---------------------------------------------------------------------
-# RQ4, RQ5, RQ6 CHARTS
+# RQ1, RQ2, RQ3 CHARTS
 # ---------------------------------------------------------------------
 
 def select_top_effects(
@@ -2006,7 +1984,6 @@ def create_rq_charts(
 # ---------------------------------------------------------------------
 
 def explode_switches(df_results: pd.DataFrame) -> pd.DataFrame:
-    """Unpack switches_json into one row per completed switch event."""
     successful = df_results[
         (df_results["status"].astype(str) == "ok")
         & (
@@ -2165,7 +2142,6 @@ def build_causal_narratives(
     df_deep_dive: pd.DataFrame,
     df_results: pd.DataFrame,
 ) -> pd.DataFrame:
-    """One row per verified causal switch event, with Stage-1 corroboration."""
     if df_deep_dive.empty:
         return pd.DataFrame()
 
@@ -2236,7 +2212,6 @@ def build_causal_frequency(
     df_narratives: pd.DataFrame,
     df_results: pd.DataFrame,
 ) -> pd.DataFrame:
-    """Effect frequencies attributed to the STOPPED drug (switch_from)."""
     level_c = df_narratives[
         df_narratives["meets_level_c"] == True  # noqa: E712
     ]
@@ -2357,7 +2332,6 @@ def create_validation_subset(
         [c for c in columns if c in validation.columns]
     ].copy()
 
-    # Reviewer schema: independent labels + set-based corrections.
     validation["review_se_present"] = ""
     validation["review_effects_confirmed"] = ""
     validation["review_effects_missed"] = ""
@@ -2532,7 +2506,7 @@ def write_summary(
             "",
             "## Interpretation",
             "",
-            "Side-effect frequencies and RQ4-RQ6 charts use the "
+            "Side-effect frequencies and RQ1-RQ3 charts use the "
             "evidence-focused prompt only.",
             "The switching table and Sankey chart use the switching-focused "
             "prompt only.",
@@ -2541,7 +2515,7 @@ def write_summary(
             "(named motivating effects + explicit causal statement + "
             "temporal order confirmed).",
             "Causal effects are attributed to the STOPPED drug (switch_from).",
-            "RQ5 excludes fatigue, tiredness, and weakness from psychiatric "
+            "RQ2 excludes fatigue, tiredness, and weakness from psychiatric "
             "outcomes.",
             "Efficacy outcomes (weight change, appetite changes, "
             "glucose/A1C improvements) are excluded from side-effect counts "
@@ -2678,7 +2652,6 @@ def main() -> None:
     if df_results.empty:
         raise ValueError("No GPT results are available for analysis.")
 
-    # Analyse only the current model's rows (other models preserved on disk).
     df_results = df_results[
         df_results["model"].astype(str) == str(cfg["model"])
     ].copy()
@@ -2702,7 +2675,7 @@ def main() -> None:
     )
 
     df_exclusions.to_csv(
-        out_dir / cfg["rq5_exclusions_output"], index=False, encoding="utf-8",
+        out_dir / cfg["rq2_exclusions_output"], index=False, encoding="utf-8",
     )
 
     df_switches = build_switching_table(df_results)
